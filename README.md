@@ -1,8 +1,6 @@
 # newtab.eth
 
-It's a new tab site for you browser. Not mobile friendly!! (yet?)
-
-**Made with love. \<3**
+It's a new tab site for you browser. Not mobile friendly!! 😡
 
 ## UX
 
