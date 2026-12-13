@@ -76,15 +76,23 @@
         navigator.serviceWorker.register('sw.js').catch(console.error);
       }
 
-      // The database, store and byte encoding match what browser-level wrote
-      // in the React version, so backgrounds saved there still load.
+      // The database and store match what browser-level used in the React
+      // version. Backgrounds were saved there as the bytes of a
+      // `url(<data URL>)` string; those are converted to a Blob on load.
       const STORE = 'backgroundImages';
       const KEY = new TextEncoder().encode('current');
+      // SHA-256 of the image, so a drop can tell if it is the same image.
+      const HASH_KEY = 'currentHash';
 
       const settle = (request) =>
         new Promise((resolve, reject) => {
           request.onsuccess = () => resolve(request.result);
           request.onerror = () => reject(request.error);
+        });
+      const commit = (transaction) =>
+        new Promise((resolve, reject) => {
+          transaction.oncomplete = () => resolve();
+          transaction.onerror = () => reject(transaction.error);
         });
 
       const openDb = () => {
@@ -94,35 +102,59 @@
       };
 
       const dbPromise = openDb();
-      const store = async (mode) =>
-        (await dbPromise).transaction(STORE, mode).objectStore(STORE);
+      const transaction = async (mode) =>
+        (await dbPromise).transaction(STORE, mode);
 
+      const sha256 = async (blob) => {
+        const digest = await crypto.subtle.digest(
+          'SHA-256',
+          await blob.arrayBuffer(),
+        );
+        return Array.from(new Uint8Array(digest), (byte) =>
+          byte.toString(16).padStart(2, '0'),
+        ).join('');
+      };
+
+      const save = async ({ image, hash }) => {
+        const tx = await transaction('readwrite');
+        tx.objectStore(STORE).put(image, KEY);
+        tx.objectStore(STORE).put(hash, HASH_KEY);
+        return commit(tx);
+      };
+      const clear = async () => {
+        const tx = await transaction('readwrite');
+        tx.objectStore(STORE).delete(KEY);
+        tx.objectStore(STORE).delete(HASH_KEY);
+        return commit(tx);
+      };
       const load = async () => {
-        const bytes = await settle((await store('readonly')).get(KEY));
-        return bytes ? new TextDecoder().decode(bytes) : '';
-      };
-      const save = async (value) => {
-        const bytes = new TextEncoder().encode(value);
-        return settle((await store('readwrite')).put(bytes, KEY));
-      };
-      const clear = async () => settle((await store('readwrite')).delete(KEY));
+        const store = (await transaction('readonly')).objectStore(STORE);
+        const [image, hash] = await Promise.all([
+          settle(store.get(KEY)),
+          settle(store.get(HASH_KEY)),
+        ]);
+        if (!ArrayBuffer.isView(image)) return { image, hash };
 
-      const readAsDataURL = (file) =>
-        new Promise((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(reader.result);
-          reader.onerror = () => reject(reader.error);
-          reader.readAsDataURL(file);
-        });
+        const dataUrl = new TextDecoder().decode(image).slice(4, -1);
+        const blob = await (await fetch(dataUrl)).blob();
+        const saved = { image: blob, hash: hash ?? (await sha256(blob)) };
+        save(saved).catch((error) =>
+          console.error('could not convert the saved background', error),
+        );
+        return saved;
+      };
 
       const background = document.getElementById('background');
       const helper = document.getElementById('helper');
-      let current = '';
+      let current = {};
+      let imageUrl;
 
-      const show = (value) => {
-        current = value;
-        background.style.backgroundImage = value;
-        helper.hidden = value !== '';
+      const show = (saved) => {
+        current = saved;
+        if (imageUrl) URL.revokeObjectURL(imageUrl);
+        imageUrl = saved.image && URL.createObjectURL(saved.image);
+        background.style.backgroundImage = imageUrl ? `url(${imageUrl})` : '';
+        helper.hidden = Boolean(saved.image);
       };
 
       document.addEventListener('dragover', (event) => event.preventDefault());
@@ -133,13 +165,14 @@
         const [file] = event.dataTransfer.files;
         if (!file?.type.startsWith('image/')) return;
 
-        const value = `url(${await readAsDataURL(file)})`;
-        if (value === current) {
-          show('');
+        const hash = await sha256(file);
+        if (hash === current.hash) {
+          show({});
           await clear();
         } else {
-          show(value);
-          await save(value);
+          const saved = { image: file, hash };
+          show(saved);
+          await save(saved);
         }
       });
 
@@ -147,7 +180,7 @@
         show(await load());
       } catch (error) {
         console.error('could not load the saved background', error);
-        show('');
+        show({});
       }
     </script>
   </body>
