@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#000000" />
+    <meta name="description" content="A new tab site for your browser" />
+    <link rel="icon" href="favicon.ico" />
+    <link rel="apple-touch-icon" href="logo192.png" />
+    <link rel="manifest" href="manifest.json" />
+    <title>New Tab</title>
+    <style>
+      body {
+        margin: 0;
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto',
+          'Oxygen', 'Ubuntu', 'Cantarell', 'Fira Sans', 'Droid Sans',
+          'Helvetica Neue', sans-serif;
+        -webkit-font-smoothing: antialiased;
+        -moz-osx-font-smoothing: grayscale;
+        background-color: black;
+      }
+
+      #background {
+        width: 100%;
+        height: 100vh;
+        background-size: contain;
+        background-position: top center;
+        background-repeat: no-repeat;
+        background-attachment: fixed;
+      }
+
+      #helper {
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        height: 100vh;
+        text-align: center;
+        user-select: none;
+      }
+
+      #helper[hidden] {
+        display: none;
+      }
+
+      .sheen-text {
+        color: white;
+        mask-image: linear-gradient(
+          -75deg,
+          rgba(0, 0, 0, 0.5) 30%,
+          #fff 50%,
+          rgba(0, 0, 0, 0.5) 70%
+        );
+        mask-size: 200%;
+        animation: sheen 8s linear infinite;
+      }
+
+      @keyframes sheen {
+        from {
+          mask-position: 200%;
+        }
+        to {
+          mask-position: -200%;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <noscript>You need to enable JavaScript to run this app.</noscript>
+    <div id="background">
+      <div id="helper" class="sheen-text" hidden>
+        Drag and drop an image to set as background.
+      </div>
+    </div>
+    <script type="module">
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register('sw.js').catch(console.error);
+      }
+
+      // The database, store and byte encoding match what browser-level wrote
+      // in the React version, so backgrounds saved there still load.
+      const STORE = 'backgroundImages';
+      const KEY = new TextEncoder().encode('current');
+
+      const settle = (request) =>
+        new Promise((resolve, reject) => {
+          request.onsuccess = () => resolve(request.result);
+          request.onerror = () => reject(request.error);
+        });
+
+      const openDb = () => {
+        const request = indexedDB.open(STORE, 1);
+        request.onupgradeneeded = () => request.result.createObjectStore(STORE);
+        return settle(request);
+      };
+
+      const dbPromise = openDb();
+      const store = async (mode) =>
+        (await dbPromise).transaction(STORE, mode).objectStore(STORE);
+
+      const load = async () => {
+        const bytes = await settle((await store('readonly')).get(KEY));
+        return bytes ? new TextDecoder().decode(bytes) : '';
+      };
+      const save = async (value) => {
+        const bytes = new TextEncoder().encode(value);
+        return settle((await store('readwrite')).put(bytes, KEY));
+      };
+      const clear = async () => settle((await store('readwrite')).delete(KEY));
+
+      const readAsDataURL = (file) =>
+        new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = () => reject(reader.error);
+          reader.readAsDataURL(file);
+        });
+
+      const background = document.getElementById('background');
+      const helper = document.getElementById('helper');
+      let current = '';
+
+      const show = (value) => {
+        current = value;
+        background.style.backgroundImage = value;
+        helper.hidden = value !== '';
+      };
+
+      document.addEventListener('dragover', (event) => event.preventDefault());
+
+      // Dropping the image that is already the background clears it.
+      document.addEventListener('drop', async (event) => {
+        event.preventDefault();
+        const [file] = event.dataTransfer.files;
+        if (!file?.type.startsWith('image/')) return;
+
+        const value = `url(${await readAsDataURL(file)})`;
+        if (value === current) {
+          show('');
+          await clear();
+        } else {
+          show(value);
+          await save(value);
+        }
+      });
+
+      try {
+        show(await load());
+      } catch (error) {
+        console.error('could not load the saved background', error);
+        show('');
+      }
+    </script>
+  </body>
+</html>
