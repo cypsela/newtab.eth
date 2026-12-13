@@ -1,6 +1,11 @@
 // Serves the site from the cache so it loads offline, and refreshes the
 // cache from the network in the background (stale-while-revalidate).
-const CACHE = 'newtab-v1';
+//
+// Hosts such as the eth.tennis gateway run this worker inside their own and
+// hand it a `fetch` that serves the site's files, while sharing one
+// CacheStorage. So files are fetched with `fetch` (cache.addAll would go
+// around it) and only read back from this worker's own cache.
+const CACHE = 'newtab-v2';
 const PRECACHE = [
   './',
   'manifest.json',
@@ -9,8 +14,24 @@ const PRECACHE = [
   'logo512.png',
 ];
 
+// Like cache.addAll: nothing is cached unless every file loads.
+const precache = async () => {
+  const urls = PRECACHE.map((path) => new URL(path, self.location).href);
+  const responses = await Promise.all(
+    urls.map(async (url) => {
+      const response = await fetch(url);
+      if (!response.ok) {
+        throw new Error(`could not precache ${url}: ${response.status}`);
+      }
+      return response;
+    }),
+  );
+  const cache = await caches.open(CACHE);
+  await Promise.all(urls.map((url, i) => cache.put(url, responses[i])));
+};
+
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(PRECACHE)));
+  event.waitUntil(precache());
 });
 
 self.addEventListener('activate', (event) => {
@@ -35,13 +56,18 @@ self.addEventListener('fetch', (event) => {
   const network = fetch(request).then((response) => {
     if (response.ok) {
       const copy = response.clone();
-      event.waitUntil(caches.open(CACHE).then((cache) => cache.put(request, copy)));
+      event.waitUntil(
+        caches.open(CACHE).then((cache) => cache.put(request, copy)),
+      );
     }
     return response;
   });
 
   event.waitUntil(network.catch(() => {}));
   event.respondWith(
-    caches.match(request).then((cached) => cached ?? network),
+    caches
+      .open(CACHE)
+      .then((cache) => cache.match(request))
+      .then((cached) => cached ?? network),
   );
 });
